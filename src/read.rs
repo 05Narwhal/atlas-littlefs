@@ -22,7 +22,7 @@ use crate::meta::{Block, Entry, Struct, newer, pair_ok, parse_block};
 /// Most node ids handed out for one mount: a volume holds far fewer entries.
 const MAX_NODES: usize = 1 << 22;
 /// Most blocks of metadata kept in memory.
-const CACHE_BLOCKS: usize = 512;
+const CACHE_BLOCKS: usize = 2048;
 
 /// Options for [`mount_with`].
 #[derive(Debug, Clone, Copy, Default)]
@@ -370,6 +370,44 @@ impl Inner {
         }
     }
 
+    /// The entry called `name` in the folder starting at `pair`, without listing the folder.
+    pub(crate) fn find_item(&self, pair: [u32; 2], name: &str) -> Result<Option<Item>> {
+        let mut at = pair;
+        let mut seen = HashSet::new();
+        let limit = usize::try_from(self.geo.block_count / 2).unwrap_or(usize::MAX);
+        loop {
+            if !seen.insert(at[0].min(at[1])) || seen.len() > limit {
+                return Err(corrupt(
+                    Location::Block(u64::from(at[0])),
+                    CorruptKind::Loop {
+                        what: "folder chain",
+                    },
+                ));
+            }
+            let block = self.fetch(at)?;
+            for entry in &block.entries {
+                let (Some(raw), Some(_)) = (entry.name.as_ref(), entry.st.as_ref()) else {
+                    continue;
+                };
+                if entry.ftype == 0xff || raw.is_empty() {
+                    continue;
+                }
+                let hit = raw.as_slice() == name.as_bytes()
+                    || (std::str::from_utf8(raw).is_err() && String::from_utf8_lossy(raw) == name);
+                if hit {
+                    return Ok(Some(Item {
+                        name: name.to_owned(),
+                        entry: entry.clone(),
+                    }));
+                }
+            }
+            match block.tail {
+                Some(t) if t.hard => at = t.pair,
+                _ => return Ok(None),
+            }
+        }
+    }
+
     /// What a node id stands for. Id 0 is the root folder; id `n` is the `n`th interned entry.
     pub(crate) fn node(&self, node: NodeId) -> Result<NodeInfo> {
         if node.0 == 0 {
@@ -423,9 +461,7 @@ impl Inner {
         let pair = parent
             .pair
             .ok_or(Error::NotADirectory { node: info.parent })?;
-        self.list(pair)?
-            .into_iter()
-            .find(|i| i.name == info.name)
+        self.find_item(pair, &info.name)?
             .ok_or(Error::NotFound { node: node.0 })
     }
 
@@ -693,7 +729,7 @@ impl FileSystem for LittleFs {
     fn lookup(&self, dir: NodeId, name: &str) -> Result<Option<NodeId>> {
         let info = self.inner.node(dir)?;
         let pair = info.pair.ok_or(Error::NotADirectory { node: dir.0 })?;
-        match self.inner.list(pair)?.into_iter().find(|i| i.name == name) {
+        match self.inner.find_item(pair, name)? {
             Some(item) => Ok(Some(self.inner.intern(dir.0, &item)?)),
             None => Ok(None),
         }

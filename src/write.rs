@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 
 use atlas_fs_core::error::{Error, Result};
 use atlas_fs_core::fs::{
-    CheckReport, FileSystem, FileSystemWrite, NewTimes, NodeId, NodeKind, ProblemKind,
+    CheckReport, FileSystemWrite, NewTimes, NodeId, NodeKind, ProblemKind,
     WriteSupport,
 };
 use atlas_fs_core::io::block::BlockTarget;
@@ -319,6 +319,7 @@ impl Inner {
         while let Some(first) = stack.pop() {
             let mut at = first;
             let mut names: HashSet<Vec<u8>> = HashSet::new();
+            let mut previous: Option<Vec<u8>> = None;
             loop {
                 if !pair_ok(at, self.geo.block_count) {
                     problems.push((ProblemKind::Damage, format!("a pair pointer {at:?} is outside the volume")));
@@ -347,6 +348,11 @@ impl Inner {
                     if name.len() > self.geo.name_max as usize {
                         problems.push((ProblemKind::Damage, format!("\"{label}\" is longer than the volume's name limit")));
                     }
+                    // littlefs finds a name by its place in the order, across the pairs of a folder.
+                    if previous.as_ref().is_some_and(|p| *p > name) {
+                        problems.push((ProblemKind::Damage, format!("\"{label}\" is out of order in its folder")));
+                    }
+                    previous = Some(name.clone());
                     if !names.insert(name) {
                         problems.push((ProblemKind::Damage, format!("\"{label}\" appears twice in a folder")));
                     }
@@ -626,23 +632,73 @@ impl Inner {
         None
     }
 
-    fn insert_sorted(models: &mut [Model], entry: Entry) {
-        if let Some(last) = models.last_mut() {
-            let name = entry.name.clone().unwrap_or_default();
-            let pos = last
-                .blk
+    /// Puts `entry` where the names stay in order inside the pair (the superblock stays first).
+    fn insert_sorted(blk: &mut Block, entry: Entry) {
+        let name = entry.name.clone().unwrap_or_default();
+        let pos = blk
+            .entries
+            .iter()
+            .position(|e| e.ftype != 0xff && e.name.as_deref().is_some_and(|n| n > name.as_slice()))
+            .unwrap_or(blk.entries.len());
+        blk.entries.insert(pos, entry);
+    }
+
+    /// The pairs of a folder's chain, as cached.
+    fn chain_arcs(&self, first: [u32; 2]) -> Result<Vec<([u32; 2], Arc<Block>)>> {
+        let mut out = Vec::new();
+        let mut at = first;
+        let limit = usize::try_from(self.geo.block_count / 2).unwrap_or(usize::MAX);
+        loop {
+            let b = self.fetch(at)?;
+            let next = b.tail;
+            out.push((at, b));
+            match next {
+                Some(t) if t.hard && pair_ok(t.pair, self.geo.block_count) && out.len() < limit => {
+                    at = t.pair;
+                }
+                _ => return Ok(out),
+            }
+        }
+    }
+
+    /// The pair of a chain a new name belongs in: the first whose last name is above it, else the
+    /// last. (littlefs looks a name up by its place in the order, so the pairs must be in order.)
+    fn target_index(arcs: &[([u32; 2], Arc<Block>)], name: &[u8]) -> usize {
+        for (i, (_, b)) in arcs.iter().enumerate() {
+            let last = b
                 .entries
                 .iter()
-                .position(|e| e.ftype != 0xff && e.name.as_deref().is_some_and(|n| n > name.as_slice()))
-                .unwrap_or(last.blk.entries.len());
-            last.blk.entries.insert(pos, entry);
+                .rev()
+                .find(|e| e.ftype != 0xff)
+                .and_then(|e| e.name.as_deref());
+            if last.is_some_and(|l| name < l) {
+                return i;
+            }
         }
+        arcs.len().saturating_sub(1)
     }
 
     /// Drops the empty pairs of a folder's chain (never the first).
     fn compact(&self, w: &mut WState, first: [u32; 2]) -> Result<()> {
         loop {
             let models = self.models(first)?;
+            // A folder's first pair is never dropped (the parent points at it), and the reference
+            // implementation misreads a folder whose first pair is empty but has a tail: the next
+            // pair's content moves up into it, in one commit.
+            if let (Some(head), Some(next)) = (models.first(), models.get(1))
+                && head.blk.entries.is_empty()
+                && let Some(orig) = &head.orig
+            {
+                let mut nb = head.blk.clone();
+                nb.entries = next.blk.entries.clone();
+                nb.tail = next.blk.tail;
+                xor12(&mut nb.gdelta, &next.blk.gdelta);
+                self.put(head.pair, orig, nb)?;
+                for b in next.pair {
+                    w.set(b, false);
+                }
+                continue;
+            }
             let Some(j) = models
                 .iter()
                 .enumerate()
@@ -657,6 +713,8 @@ impl Inner {
             };
             let mut nb = prev.blk.clone();
             nb.tail = gone.blk.tail;
+            // The global state is the sum of the pairs' deltas: what the dropped pair held moves on.
+            xor12(&mut nb.gdelta, &gone.blk.gdelta);
             if let Some(o) = &prev.orig {
                 self.put(prev.pair, o, nb)?;
             }
@@ -694,7 +752,7 @@ impl Inner {
     }
 
     fn exists_in(&self, first: [u32; 2], name: &str) -> Result<bool> {
-        Ok(Self::find_in(&self.models(first)?, name.as_bytes()).is_some())
+        Ok(self.find_item(first, name)?.is_some())
     }
 
     // --- data ------------------------------------------------------------------------------
@@ -863,18 +921,39 @@ impl Inner {
 
     // --- the operations --------------------------------------------------------------------
 
-    fn insert_entry(&self, w: &mut WState, parent: [u32; 2], entry: Entry, new_last_tail: Option<Tail>) -> Result<()> {
-        let mut models = self.models(parent)?;
-        if let Some(name) = &entry.name
-            && Self::find_in(&models, name).is_some()
-        {
-            return Err(Error::AlreadyExists {
-                name: String::from_utf8_lossy(name).into_owned(),
-            });
+    /// Adds `entry` to the folder at `parent`. With `thread`, the folder's last pair also takes
+    /// the soft tail to that new folder pair (the list of pairs); when that is not the pair the
+    /// entry goes to, the two writes are bridged by the sync bit.
+    fn insert_entry(&self, w: &mut WState, parent: [u32; 2], entry: Entry, thread: Option<[u32; 2]>) -> Result<()> {
+        let name = entry.name.clone().unwrap_or_default();
+        let text = String::from_utf8_lossy(&name).into_owned();
+        let arcs = self.chain_arcs(parent)?;
+        if self.find_item(parent, &text)?.is_some() {
+            return Err(Error::AlreadyExists { name: text });
         }
-        Self::insert_sorted(&mut models, entry);
-        if let (Some(t), Some(last)) = (new_last_tail, models.last_mut()) {
-            last.blk.tail = Some(t);
+        let t = Self::target_index(&arcs, &name);
+        let last = arcs.len().saturating_sub(1);
+        let (Some((pair, cur)), Some((last_pair, last_cur))) = (arcs.get(t), arcs.get(last)) else {
+            return Err(Error::NotFound { node: 0 });
+        };
+        let mut models = vec![Model {
+            pair: *pair,
+            blk: (**cur).clone(),
+            orig: Some(Arc::clone(cur)),
+        }];
+        if let Some(m) = models.first_mut() {
+            Self::insert_sorted(&mut m.blk, entry);
+            if let Some(d) = thread {
+                if t == last {
+                    m.blk.tail = Some(Tail { hard: false, pair: d });
+                } else {
+                    let mut nb = (**last_cur).clone();
+                    nb.tail = Some(Tail { hard: false, pair: d });
+                    set_sync(&mut nb.gdelta);
+                    self.put(*last_pair, last_cur, nb)?;
+                    set_sync(&mut m.blk.gdelta);
+                }
+            }
         }
         self.fit(w, &mut models)?;
         self.write_models(&models)
@@ -886,8 +965,7 @@ impl Inner {
         if self.exists_in(first, name)? {
             return Err(Error::AlreadyExists { name: name.into() });
         }
-        let models = self.models(first)?;
-        let old_tail = models.last().and_then(|m| m.blk.tail);
+        let old_tail = self.chain_arcs(first)?.last().and_then(|(_, b)| b.tail);
         let d = self.alloc_pair(w)?;
         let dir = Block {
             rev: 0,
@@ -907,16 +985,14 @@ impl Inner {
             st: Some(Struct::Dir(d)),
             attrs: Vec::new(),
         };
-        self.insert_entry(w, first, entry, Some(Tail { hard: false, pair: d }))?;
+        self.insert_entry(w, first, entry, Some(d))?;
         self.intern_new(parent, name)
     }
 
     fn intern_new(&self, parent: NodeId, name: &str) -> Result<NodeId> {
         let first = self.folder_pair(parent)?;
         let item = self
-            .list(first)?
-            .into_iter()
-            .find(|i| i.name == name)
+            .find_item(first, name)?
             .ok_or(Error::NotFound { node: parent.0 })?;
         self.intern(parent.0, &item)
     }
@@ -947,9 +1023,14 @@ impl Inner {
                 m.blk.entries.remove(ei);
             }
             let new_tail = dtail.map(|t| Tail { hard: false, pair: t.pair });
+            let mut dsum = [0u8; 12];
+            for m in &dchain {
+                xor12(&mut dsum, &m.blk.gdelta);
+            }
             if let Some(pm) = models.iter_mut().find(|m| key(m.pair) == key(pred)) {
                 // The predecessor is in this folder's chain: one set of writes.
                 pm.blk.tail = new_tail;
+                xor12(&mut pm.blk.gdelta, &dsum);
                 self.fit(w, &mut models)?;
                 self.write_models(&models)?;
             } else {
@@ -961,6 +1042,7 @@ impl Inner {
                 let cur = self.fetch(pred)?;
                 let mut nb = (*cur).clone();
                 nb.tail = new_tail;
+                xor12(&mut nb.gdelta, &dsum);
                 set_sync(&mut nb.gdelta);
                 self.put(pred, &cur, nb)?;
             }
@@ -1023,12 +1105,14 @@ impl Inner {
         if target_exists {
             return Err(Error::AlreadyExists { name: new_name.into() });
         }
-        if same_folder && pi + 1 == src.len() {
-            // Both changes are in the pair a new name goes to: one commit.
+        let dst_arcs = self.chain_arcs(dst_first)?;
+        let t = Self::target_index(&dst_arcs, new_name.as_bytes());
+        if same_folder && pi == t {
+            // Both changes are in one pair: one commit.
             if let Some(m) = src.get_mut(pi) {
                 m.blk.entries.remove(ei);
+                Self::insert_sorted(&mut m.blk, entry);
             }
-            Self::insert_sorted(&mut src, entry);
             self.fit(w, &mut src)?;
             self.write_models(&src)?;
         } else {
@@ -1036,10 +1120,17 @@ impl Inner {
             let src_pair = src.get(pi).map(|m| m.pair).ok_or(Error::NotFound { node: node.0 })?;
             let id = u16::try_from(ei).map_err(|_| Error::NotFound { node: node.0 })?;
             let delta = move_delta(id, src_pair);
-            let mut dst = self.models(dst_first)?;
-            Self::insert_sorted(&mut dst, entry);
-            if let Some(last) = dst.last_mut() {
-                xor12(&mut last.blk.gdelta, &delta);
+            let Some((dpair, dcur)) = dst_arcs.get(t) else {
+                return Err(Error::NotFound { node: node.0 });
+            };
+            let mut dst = vec![Model {
+                pair: *dpair,
+                blk: (**dcur).clone(),
+                orig: Some(Arc::clone(dcur)),
+            }];
+            if let Some(m) = dst.first_mut() {
+                Self::insert_sorted(&mut m.blk, entry);
+                xor12(&mut m.blk.gdelta, &delta);
             }
             self.fit(w, &mut dst)?;
             self.write_models(&dst)?;
@@ -1085,6 +1176,14 @@ impl Inner {
 }
 
 impl LittleFs {
+    /// The blocks no pair and no file reaches (writable mounts; 0 otherwise).
+    pub fn free_blocks(&self) -> u64 {
+        self.inner
+            .write
+            .as_ref()
+            .map_or(0, |w| lock(&w.state).free)
+    }
+
     fn with_writer<T>(&self, f: impl FnOnce(&Inner, &mut WState) -> Result<T>) -> Result<T> {
         let inner = &*self.inner;
         let writer = inner.writer()?;
