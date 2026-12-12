@@ -203,6 +203,12 @@ fn dump(name: &str, op: &ops::Op, image: &[u8]) {
     let (image, name) = if snapshot == image {
         (image.to_vec(), name.to_owned())
     } else {
+        // The raw state is kept for the reference to finish itself (`ref_finish.py`).
+        std::fs::write(
+            std::path::Path::new(&folder).join(format!("rawstate-{name}.bin")),
+            image,
+        )
+        .unwrap();
         (snapshot, format!("fixed-{name}"))
     };
     let (image, name) = (&image[..], name.as_str());
@@ -617,4 +623,25 @@ fn prefix_names_across_pairs() {
         }
     }
     clean(&again).unwrap();
+}
+
+/// Raw cut states the reference finished with its own first write (`ref_finish.py`) read and
+/// check clean here.
+#[test]
+#[ignore = "needs ref_finish.py's output in DISK_ATLAS_LFS_CUTS"]
+fn states_the_reference_finished() {
+    let folder = std::env::var_os("DISK_ATLAS_LFS_CUTS").unwrap();
+    let mut n = 0;
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if !name.starts_with("finished-") {
+            continue;
+        }
+        let image = std::fs::read(&path).unwrap();
+        let (_, volume) = open(&image);
+        clean(&volume).unwrap_or_else(|e| panic!("{name}: {e}"));
+        n += 1;
+    }
+    assert!(n > 0, "no finished-* found");
 }
