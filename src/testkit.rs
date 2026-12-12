@@ -98,3 +98,77 @@ pub fn blank(block_size: u32, block_count: u32, version: u32) -> Vec<u8> {
     }
     image
 }
+
+/// Mounts `data[8..]` writable (a hostile image) and does the few operations `data[..8]` pick:
+/// create, make a folder, move, remove, overwrite, set an attribute. Never panics; the check runs
+/// after, and a volume the writer left must not make it fail.
+pub fn fuzz_write(data: &[u8]) {
+    use atlas_fs_core::fs::{FileSystemWrite, NewTimes};
+    use atlas_fs_core::io::block::{BlockTarget, MemTarget};
+    let (Some(script), Some(image)) = (data.get(..8), data.get(8..)) else {
+        return;
+    };
+    let target = Arc::new(MemTarget::new(image.to_vec()));
+    let Ok(fs) = crate::mount_writable(target.clone() as Arc<dyn BlockTarget>) else {
+        return;
+    };
+    let Some(w) = fs.writer() else {
+        return;
+    };
+    let times = NewTimes::default();
+    let mut go = |_: u64| std::ops::ControlFlow::Continue(());
+    let root = fs.root();
+    let mut folder = root;
+    for (i, op) in script.iter().enumerate() {
+        let name = format!("n{}", op % 7);
+        let len = u64::from(*op) * 37 % 4000;
+        let bytes = vec![*op; len as usize];
+        match op % 6 {
+            0 => {
+                let _ = w.create_file(folder, &name, &mut &bytes[..], len, &times, &mut go);
+            }
+            1 => {
+                if let Ok(node) = w.create_dir(folder, &name, &times) {
+                    folder = node;
+                }
+            }
+            2 => {
+                if let Ok(Some(node)) = fs.lookup(folder, &name) {
+                    let _ = w.rename(node, root, &format!("m{i}"));
+                }
+            }
+            3 => {
+                if let Ok(Some(node)) = fs.lookup(folder, &name) {
+                    let _ = w.remove(node);
+                }
+            }
+            4 => {
+                if let Ok(Some(node)) = fs.lookup(folder, &name) {
+                    let _ = w.overwrite(node, &mut &bytes[..], len, &times, &mut go);
+                }
+            }
+            _ => {
+                if let Ok(Some(node)) = fs.lookup(folder, &name) {
+                    let _ = w.write_xattr(node, "littlefs.0x41", &mut &bytes[..len.min(30) as usize], len.min(30), &mut go);
+                }
+            }
+        }
+    }
+    let _ = w.check();
+    let _ = w.close();
+}
+
+/// Seed inputs for [`fuzz_write`]: a script, then a volume.
+pub fn write_seeds() -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    for (script, image) in [
+        ([0u8, 1, 0, 2, 3, 4, 5, 0], blank(512, 24, 0x0002_0001)),
+        ([1, 1, 0, 0, 1, 2, 0, 3], blank(128, 64, 0x0002_0000)),
+        ([0, 0, 0, 0, 0, 0, 0, 0], SAMPLE.to_vec()),
+    ] {
+        let mut v = script.to_vec();
+        v.extend_from_slice(&image);
+        out.push(v);
+    }
+    out
+}

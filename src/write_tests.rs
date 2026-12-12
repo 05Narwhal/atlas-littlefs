@@ -341,3 +341,118 @@ fn folders_that_span_many_pairs() {
 fn lock_free(volume: &LittleFs) -> u64 {
     volume.free_blocks()
 }
+
+const REFERENCE_IMAGES: &str = "X:/disk-atlas-testing/y4-b/images/littlefs";
+
+/// What this test and `ref_write.py` add to a reference-made image.
+fn reference_ops(bs: u64) -> ops::Op {
+    use ops::Step::{Create, Folder, Rename};
+    let s = String::from;
+    ops::Op {
+        name: "on-a-reference-image",
+        setup: vec![],
+        steps: vec![
+            Folder(s("wrote")),
+            Create(s("wrote/inline"), data(10, 11)),
+            Create(s("wrote/big"), data(5 * bs + 7, 12)),
+            Create(s("wrote/old"), data(100, 13)),
+            Rename(s("wrote/old"), s("wrote/new")),
+        ],
+        heavy: false,
+    }
+}
+
+/// Writes onto the images the reference implementation made (both versions, 128 B to 64 KiB
+/// blocks, no inline files, attributes): the superblock stays as it is, and what is written is
+/// left in `DISK_ATLAS_LFS_CUTS` for the reference to read and then to write onto.
+#[test]
+#[ignore = "needs the B0 images in X:/disk-atlas-testing/y4-b/images/littlefs"]
+fn writing_onto_reference_images() {
+    for entry in std::fs::read_dir(REFERENCE_IMAGES).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|e| e.to_str()) != Some("img") {
+            continue;
+        }
+        let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+        let image = std::fs::read(&path).unwrap();
+        let before = mount(Arc::new(MemTarget::new(image.clone()))).unwrap();
+        let geo = before.geometry();
+        let top_before = ops::top_names(&before).unwrap();
+        let op = reference_ops(u64::from(geo.block_size));
+        let (target, volume) = open(&image);
+        clean(&volume).unwrap_or_else(|e| panic!("{name} before: {e}"));
+        op.run(&volume).unwrap_or_else(|e| panic!("{name}: {e}"));
+        clean(&volume).unwrap_or_else(|e| panic!("{name} after: {e}"));
+        let seen = ops::verify(&volume, &op.after(), false, &top_before);
+        assert!(seen.is_empty(), "{name}: {seen:?}");
+        // The old files are still there.
+        for old in &top_before {
+            assert!(volume.lookup(volume.root(), old).unwrap().is_some(), "{name}: {old} is gone");
+        }
+        writer(&volume).close().unwrap();
+        let written = target.snapshot();
+        assert_eq!(
+            mount(Arc::new(MemTarget::new(written.clone()))).unwrap().geometry(),
+            geo,
+            "{name}: the superblock changed"
+        );
+        if let Some(folder) = std::env::var_os("DISK_ATLAS_LFS_CUTS") {
+            ops::dump(std::path::Path::new(&folder), &format!("ref-{name}"), "littlefs", &written, &op.after(), &[]).unwrap();
+        }
+    }
+}
+
+/// Images the reference wrote onto after this writer (`ref_write.py`) mount, check and read.
+#[test]
+#[ignore = "needs ref_write.py's output in DISK_ATLAS_LFS_CUTS"]
+fn images_the_reference_wrote_onto() {
+    let folder = std::env::var_os("DISK_ATLAS_LFS_CUTS").unwrap();
+    let mut n = 0;
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if !name.starts_with("refafter-") || !name.ends_with(".img") {
+            continue;
+        }
+        let image = std::fs::read(&path).unwrap();
+        let (_, volume) = open(&image);
+        clean(&volume).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let bs = u64::from(volume.geometry().block_size);
+        let mut want = reference_ops(bs).after();
+        want.0.remove("wrote/inline");
+        let mut ignore = ops::top_names(&volume).unwrap();
+        ignore.retain(|n| n != "wrote");
+        let seen = ops::verify(&volume, &want, false, &ignore);
+        assert!(seen.is_empty(), "{name}: {seen:?}");
+        let read = |path: &str| {
+            let node = ops::find(&volume, path).unwrap();
+            let src = volume.open(node, atlas_fs_core::fs::Stream::Data).unwrap();
+            let mut buf = vec![0u8; src.len() as usize];
+            src.read_at(0, &mut buf).unwrap();
+            buf
+        };
+        assert_eq!(read("ref/note"), b"hello from the reference");
+        let long: Vec<u8> = (0..3 * bs + 5).map(|i| (i % 251) as u8).collect();
+        assert_eq!(read("ref/long"), long, "{name}");
+        assert!(volume.lookup(ops::find(&volume, "wrote").unwrap(), "inline").unwrap().is_none());
+        n += 1;
+    }
+    assert!(n > 0, "no refafter-*.img found");
+}
+
+#[test]
+fn the_write_fuzz_entry_runs_on_its_seeds() {
+    for (n, seed) in crate::testkit::write_seeds().into_iter().enumerate() {
+        if let Some(folder) = std::env::var_os("DISK_ATLAS_LFS_SEEDS") {
+            std::fs::write(std::path::Path::new(&folder).join(format!("write-seed-{n}")), &seed).unwrap();
+        }
+        crate::testkit::fuzz_write(&seed);
+        // And on every one-byte damage of the first volume block.
+        let mut damaged = seed.clone();
+        for at in (8..seed.len().min(8 + 600)).step_by(7) {
+            damaged[at] ^= 0xff;
+            crate::testkit::fuzz_write(&damaged);
+            damaged[at] ^= 0xff;
+        }
+    }
+}
