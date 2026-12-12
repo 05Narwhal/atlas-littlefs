@@ -33,5 +33,6 @@ print_stderr = "warn"
 undocumented_unsafe_blocks = "deny"
 
 [dev-dependencies]
+atlas-fs-core = { version = "26.0.3-a", path = "../atlas-fs-core", features = ["testkit"] }
 # SHA-256 of the files read back, compared with the reference implementation's (RustCrypto, MIT OR Apache-2.0).
 sha2 = "0.11"

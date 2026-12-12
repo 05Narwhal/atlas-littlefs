@@ -41,13 +41,17 @@
 mod format;
 mod meta;
 mod read;
+mod write;
 #[cfg(any(test, feature = "test-util"))]
 pub mod testkit;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod write_tests;
 
 pub use format::{
     Geometry, MAX_ATTR_LEN, MAX_BLOCK_SIZE, MAX_FILE_SIZE, MAX_NAME_LEN, MIN_BLOCK_SIZE,
     crc32_update,
 };
 pub use read::{LittleFs, MountOptions, attr_name, mount, mount_with};
+pub use write::{mount_writable, mount_writable_with};

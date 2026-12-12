@@ -43,9 +43,11 @@ pub(crate) struct Inner {
     pub(crate) geo: Geometry,
     pub(crate) root: [u32; 2],
     /// A move a power cut left half done: the entry at this id of this pair is already gone.
-    pub(crate) pending_move: Option<(u32, u16)>,
-    cache: Mutex<HashMap<u32, Arc<Block>>>,
+    pub(crate) pending_move: Mutex<Option<(u32, u16)>>,
+    pub(crate) cache: Mutex<HashMap<u32, Arc<Block>>>,
     nodes: Mutex<Nodes>,
+    /// The write side, when mounted with [`crate::mount_writable`].
+    pub(crate) write: Option<crate::write::Writer>,
 }
 
 #[derive(Default)]
@@ -69,7 +71,7 @@ pub(crate) struct Item {
     pub entry: Entry,
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
@@ -80,16 +82,24 @@ pub fn mount(source: Arc<dyn BlockSource>) -> Result<LittleFs> {
 
 /// Mounts the image with `options`.
 pub fn mount_with(source: Arc<dyn BlockSource>, options: MountOptions) -> Result<LittleFs> {
+    build(source, options, None)
+}
+
+pub(crate) fn build(
+    source: Arc<dyn BlockSource>,
+    options: MountOptions,
+    write: Option<crate::write::Writer>,
+) -> Result<LittleFs> {
     let (geo, _) = find_superblock(source.as_ref(), options.block_size)?;
-    let inner = Inner {
+    let mut inner = Inner {
         source,
         geo,
         root: [0, 1],
-        pending_move: None,
+        pending_move: Mutex::new(None),
         cache: Mutex::new(HashMap::new()),
         nodes: Mutex::new(Nodes::default()),
+        write,
     };
-    let mut inner = inner;
     inner.finish_mount()?;
     Ok(LittleFs {
         inner: Arc::new(inner),
@@ -195,7 +205,7 @@ fn superblock_of(block: &Block) -> Option<Geometry> {
 }
 
 impl Inner {
-    fn block_bytes(&self, block: u32) -> Result<Vec<u8>> {
+    pub(crate) fn block_bytes(&self, block: u32) -> Result<Vec<u8>> {
         if block >= self.geo.block_count {
             return Err(invalid(block, "block pointer", u64::from(block)));
         }
@@ -221,16 +231,19 @@ impl Inner {
         }
         let mut best: Option<Block> = None;
         for blk in pair {
-            let Some(parsed) = parse_block(&self.block_bytes(blk)?) else {
+            let Some(mut parsed) = parse_block(&self.block_bytes(blk)?) else {
                 continue;
             };
+            parsed.blk = blk;
             if best.as_ref().is_none_or(|b| newer(parsed.rev, b.rev)) {
                 best = Some(parsed);
             }
         }
         let mut block =
             best.ok_or_else(|| invalid(pair[0], "metadata pair", u64::from(pair[0])))?;
-        if let Some((moved, id)) = self.pending_move
+        let pending = *lock(&self.pending_move);
+        if self.write.is_none()
+            && let Some((moved, id)) = pending
             && moved == key
             && usize::from(id) < block.entries.len()
         {
@@ -248,6 +261,7 @@ impl Inner {
     /// Finds any half-done move. The root folder is the chain of pairs that starts at blocks 0
     /// and 1 (the superblock entry sits in its first pair).
     fn finish_mount(&mut self) -> Result<()> {
+        let mut pending_move = None;
         self.fetch(self.root)?;
         // The global state is the XOR of every pair's delta along the threaded list.
         let mut gstate = [0u8; 12];
@@ -279,11 +293,12 @@ impl Inner {
                 le32(&gstate, 8).unwrap_or(NULL_BLOCK),
             );
             if pair_ok([a, b], self.geo.block_count) {
-                self.pending_move = Some((a.min(b), id));
+                pending_move = Some((a.min(b), id));
+                *lock(&self.pending_move) = pending_move;
                 lock(&self.cache).clear();
             }
         }
-        // The root's own pair must be fetchable (done above) and hold folder contents.
+        let _ = pending_move;
         Ok(())
     }
 
@@ -323,8 +338,40 @@ impl Inner {
         Ok(out)
     }
 
+    /// Moves a node to another folder and name (after a rename on disk).
+    pub(crate) fn rename_node(&self, node: NodeId, parent: u64, name: &str) {
+        let mut nodes = lock(&self.nodes);
+        let Some(i) = usize::try_from(node.0.saturating_sub(1)).ok() else {
+            return;
+        };
+        let old = nodes
+            .list
+            .get(i)
+            .map(|n| (n.parent, n.name.clone()));
+        if let Some(old) = old {
+            nodes.by_key.remove(&old);
+            if let Some(n) = nodes.list.get_mut(i) {
+                n.parent = parent;
+                n.name = name.to_owned();
+            }
+            nodes.by_key.insert((parent, name.to_owned()), node.0);
+        }
+    }
+
+    /// Forgets the name of a node that was removed.
+    pub(crate) fn forget_node(&self, node: NodeId) {
+        let mut nodes = lock(&self.nodes);
+        let Some(i) = usize::try_from(node.0.saturating_sub(1)).ok() else {
+            return;
+        };
+        if let Some(n) = nodes.list.get(i) {
+            let key = (n.parent, n.name.clone());
+            nodes.by_key.remove(&key);
+        }
+    }
+
     /// What a node id stands for. Id 0 is the root folder; id `n` is the `n`th interned entry.
-    fn node(&self, node: NodeId) -> Result<NodeInfo> {
+    pub(crate) fn node(&self, node: NodeId) -> Result<NodeInfo> {
         if node.0 == 0 {
             return Ok(NodeInfo {
                 parent: 0,
@@ -370,7 +417,7 @@ impl Inner {
     }
 
     /// The entry a node names, found by its name in its folder.
-    fn entry_of(&self, node: NodeId) -> Result<Item> {
+    pub(crate) fn entry_of(&self, node: NodeId) -> Result<Item> {
         let info = self.node(node)?;
         let parent = self.node(NodeId(info.parent))?;
         let pair = parent
@@ -404,11 +451,11 @@ impl Inner {
     }
 }
 
-struct NodeInfo {
-    parent: u64,
-    name: String,
-    kind: NodeKind,
-    pair: Option<[u32; 2]>,
+pub(crate) struct NodeInfo {
+    pub parent: u64,
+    pub name: String,
+    pub kind: NodeKind,
+    pub pair: Option<[u32; 2]>,
 }
 
 enum FileData {
@@ -422,7 +469,7 @@ fn xor(into: &mut [u8; 12], other: &[u8; 12]) {
     }
 }
 
-fn kind_of(e: &Entry) -> NodeKind {
+pub(crate) fn kind_of(e: &Entry) -> NodeKind {
     match e.ftype {
         F_DIR => NodeKind::Directory,
         F_REG => NodeKind::File,
@@ -483,7 +530,7 @@ impl LfsFile {
 }
 
 impl Inner {
-    fn block_bytes_range(&self, block: u32, off: u64, len: usize) -> Result<Vec<u8>> {
+    pub(crate) fn block_bytes_range(&self, block: u32, off: u64, len: usize) -> Result<Vec<u8>> {
         if block >= self.geo.block_count {
             return Err(invalid(block, "block pointer", u64::from(block)));
         }
@@ -596,6 +643,10 @@ impl LittleFs {
 }
 
 impl FileSystem for LittleFs {
+    fn writer(&self) -> Option<&dyn atlas_fs_core::fs::FileSystemWrite> {
+        self.inner.write.as_ref().map(|_| self as &dyn atlas_fs_core::fs::FileSystemWrite)
+    }
+
     fn info(&self) -> VolumeInfo {
         let mut info = VolumeInfo::new("littlefs");
         info.format = Some(if self.inner.geo.version & 0xffff == 0 {

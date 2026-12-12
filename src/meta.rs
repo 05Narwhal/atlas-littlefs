@@ -45,6 +45,8 @@ pub(crate) struct Tail {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Block {
     pub rev: u32,
+    /// The block number this was read from (set by the fetch of a pair).
+    pub blk: u32,
     pub entries: Vec<Entry>,
     pub tail: Option<Tail>,
     /// The XOR of this block's global-state deltas (the move state, 12 bytes).
@@ -69,6 +71,7 @@ pub(crate) fn parse_block(data: &[u8]) -> Option<Block> {
     let rev = le32(data, 0)?;
     let mut block = Block {
         rev,
+        blk: 0,
         entries: Vec::new(),
         tail: None,
         gdelta: [0; 12],

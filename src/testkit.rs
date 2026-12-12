@@ -68,3 +68,33 @@ pub fn fuzz_open(data: &[u8]) {
     }
     let _ = fs.lookup(NodeId(0), "x");
 }
+
+/// A blank volume as the reference makes one: both blocks of the first pair hold the superblock
+/// (revisions 0 and 1), every other block is erased. `version` is 0x0002_0000 or 0x0002_0001.
+pub fn blank(block_size: u32, block_count: u32, version: u32) -> Vec<u8> {
+    use crate::meta::{Block, Entry, Struct};
+    let mut body = Vec::new();
+    for v in [version, block_size, block_count, 255, 0x7fff_ffff, 1022] {
+        body.extend_from_slice(&v.to_le_bytes());
+    }
+    let sb = Block {
+        rev: 0,
+        blk: 0,
+        entries: vec![Entry {
+            name: Some(b"littlefs".to_vec()),
+            ftype: 0xff,
+            st: Some(Struct::Inline(body)),
+            attrs: Vec::new(),
+        }],
+        tail: None,
+        gdelta: [0; 12],
+        end: 0,
+    };
+    let bs = block_size as usize;
+    let mut image = vec![0xffu8; bs * block_count as usize];
+    for rev in 0..2u32 {
+        let bytes = crate::write::serialize(bs, rev, &sb).unwrap();
+        image[bs * rev as usize..bs * (rev as usize + 1)].copy_from_slice(&bytes);
+    }
+    image
+}
