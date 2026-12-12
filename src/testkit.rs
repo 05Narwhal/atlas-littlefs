@@ -103,7 +103,7 @@ pub fn blank(block_size: u32, block_count: u32, version: u32) -> Vec<u8> {
 /// create, make a folder, move, remove, overwrite, set an attribute. Never panics; the check runs
 /// after, and a volume the writer left must not make it fail.
 pub fn fuzz_write(data: &[u8]) {
-    use atlas_fs_core::fs::{FileSystemWrite, NewTimes};
+    use atlas_fs_core::fs::NewTimes;
     use atlas_fs_core::io::block::{BlockTarget, MemTarget};
     let (Some(script), Some(image)) = (data.get(..8), data.get(8..)) else {
         return;
@@ -149,7 +149,13 @@ pub fn fuzz_write(data: &[u8]) {
             }
             _ => {
                 if let Ok(Some(node)) = fs.lookup(folder, &name) {
-                    let _ = w.write_xattr(node, "littlefs.0x41", &mut &bytes[..len.min(30) as usize], len.min(30), &mut go);
+                    let _ = w.write_xattr(
+                        node,
+                        "littlefs.0x41",
+                        &mut &bytes[..len.min(30) as usize],
+                        len.min(30),
+                        &mut go,
+                    );
                 }
             }
         }

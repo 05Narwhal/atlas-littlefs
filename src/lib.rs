@@ -41,11 +41,11 @@
 mod format;
 mod meta;
 mod read;
-mod write;
 #[cfg(any(test, feature = "test-util"))]
 pub mod testkit;
 #[cfg(test)]
 mod tests;
+mod write;
 #[cfg(test)]
 mod write_tests;
 

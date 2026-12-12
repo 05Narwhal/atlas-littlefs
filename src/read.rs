@@ -344,10 +344,7 @@ impl Inner {
         let Some(i) = usize::try_from(node.0.saturating_sub(1)).ok() else {
             return;
         };
-        let old = nodes
-            .list
-            .get(i)
-            .map(|n| (n.parent, n.name.clone()));
+        let old = nodes.list.get(i).map(|n| (n.parent, n.name.clone()));
         if let Some(old) = old {
             nodes.by_key.remove(&old);
             if let Some(n) = nodes.list.get_mut(i) {
@@ -680,7 +677,10 @@ impl LittleFs {
 
 impl FileSystem for LittleFs {
     fn writer(&self) -> Option<&dyn atlas_fs_core::fs::FileSystemWrite> {
-        self.inner.write.as_ref().map(|_| self as &dyn atlas_fs_core::fs::FileSystemWrite)
+        self.inner
+            .write
+            .as_ref()
+            .map(|_| self as &dyn atlas_fs_core::fs::FileSystemWrite)
     }
 
     fn info(&self) -> VolumeInfo {

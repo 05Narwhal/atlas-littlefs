@@ -34,17 +34,57 @@ fn extra_ops() -> Vec<ops::Op> {
     let mut many_setup = vec![Folder(s("m"))];
     many_setup.extend((0..40).map(|i| Create(format!("m/file {i:03}"), data(20, i))));
     vec![
-        op("rmdir-from-the-middle", vec![Folder(s("x")), Folder(s("y")), Folder(s("z"))], vec![Remove(s("x"))]),
-        op("nested", vec![Folder(s("p"))], vec![Folder(s("p/q")), Create(s("p/q/f"), data(1500, 3)), Create(s("p/g"), data(40, 4))]),
+        op(
+            "rmdir-from-the-middle",
+            vec![Folder(s("x")), Folder(s("y")), Folder(s("z"))],
+            vec![Remove(s("x"))],
+        ),
+        op(
+            "nested",
+            vec![Folder(s("p"))],
+            vec![
+                Folder(s("p/q")),
+                Create(s("p/q/f"), data(1500, 3)),
+                Create(s("p/g"), data(40, 4)),
+            ],
+        ),
         op(
             "move-a-folder",
-            vec![Folder(s("from")), Folder(s("to")), Folder(s("from/sub")), Create(s("from/sub/f"), data(700, 5))],
+            vec![
+                Folder(s("from")),
+                Folder(s("to")),
+                Folder(s("from/sub")),
+                Create(s("from/sub/f"), data(700, 5)),
+            ],
             vec![Rename(s("from/sub"), s("to/sub"))],
         ),
-        op("rename-a-folder", vec![Folder(s("d")), Create(s("d/f"), data(9, 1))], vec![Rename(s("d"), s("e"))]),
-        op("grow-a-folder", many_setup.clone(), vec![Create(s("m/zzz"), data(30, 77)), Create(s("m/big"), data(2000, 78))]),
-        op("shrink-a-folder", many_setup.clone(), (0..40).map(|i| Remove(format!("m/file {i:03}"))).collect()),
-        op("move-between-pairs", many_setup, vec![Folder(s("n")), Rename(s("m/file 003"), s("n/file 003")), Rename(s("m/file 030"), s("m/renamed"))]),
+        op(
+            "rename-a-folder",
+            vec![Folder(s("d")), Create(s("d/f"), data(9, 1))],
+            vec![Rename(s("d"), s("e"))],
+        ),
+        op(
+            "grow-a-folder",
+            many_setup.clone(),
+            vec![
+                Create(s("m/zzz"), data(30, 77)),
+                Create(s("m/big"), data(2000, 78)),
+            ],
+        ),
+        op(
+            "shrink-a-folder",
+            many_setup.clone(),
+            (0..40).map(|i| Remove(format!("m/file {i:03}"))).collect(),
+        ),
+        op(
+            "move-between-pairs",
+            many_setup,
+            vec![
+                Folder(s("n")),
+                Rename(s("m/file 003"), s("n/file 003")),
+                Rename(s("m/file 030"), s("m/renamed")),
+            ],
+        ),
     ]
 }
 
@@ -122,7 +162,11 @@ fn matches_a_state(volume: &LittleFs, op: &ops::Op) -> Result<(), String> {
         }
         last = seen;
     }
-    Err(format!("none of the {} states fits, last: {:?}", op.steps.len() + 1, &last[..last.len().min(4)]))
+    Err(format!(
+        "none of the {} states fits, last: {:?}",
+        op.steps.len() + 1,
+        &last[..last.len().min(4)]
+    ))
 }
 
 fn judge(op: &ops::Op, image: &[u8]) -> Result<(), String> {
@@ -172,11 +216,22 @@ fn dump(name: &str, op: &ops::Op, image: &[u8]) {
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect();
-    ops::dump(std::path::Path::new(&folder), name, "littlefs", image, &tree, &gone).unwrap();
+    ops::dump(
+        std::path::Path::new(&folder),
+        name,
+        "littlefs",
+        image,
+        &tree,
+        &gone,
+    )
+    .unwrap();
 }
 
 fn all_ops() -> Vec<ops::Op> {
-    let mut list: Vec<ops::Op> = ops::standard(u64::from(BS)).into_iter().filter(|o| !o.heavy).collect();
+    let mut list: Vec<ops::Op> = ops::standard(u64::from(BS))
+        .into_iter()
+        .filter(|o| !o.heavy)
+        .collect();
     list.extend(extra_ops());
     list
 }
@@ -247,10 +302,18 @@ fn the_heavy_operations() {
             .unwrap_or_else(|e| panic!("{}: {e}", op.name));
         let ran = started.elapsed();
         let seen = ops::verify(&volume, &op.after(), true, &[]);
-        assert!(seen.is_empty(), "{}: {:?}", op.name, &seen[..seen.len().min(5)]);
+        assert!(
+            seen.is_empty(),
+            "{}: {:?}",
+            op.name,
+            &seen[..seen.len().min(5)]
+        );
         clean(&volume).unwrap_or_else(|e| panic!("{}: {e}", op.name));
         writer(&volume).close().unwrap();
-        eprintln!("{}: run {ran:?}, all {:?}", op.name, started.elapsed());
+        #[allow(clippy::print_stderr)]
+        {
+            eprintln!("{}: run {ran:?}, all {:?}", op.name, started.elapsed());
+        }
         dump(&format!("done-{}", op.name), &op, &target.snapshot());
     }
 }
@@ -269,8 +332,15 @@ fn folders_that_span_many_pairs() {
     for i in 0..150u32 {
         let name = format!("f{i:03}");
         let data = vec![i as u8; (i % 20) as usize];
-        w.create_file(a, &name, &mut &data[..], data.len() as u64, &times, &mut |_| std::ops::ControlFlow::Continue(()))
-            .unwrap();
+        w.create_file(
+            a,
+            &name,
+            &mut &data[..],
+            data.len() as u64,
+            &times,
+            &mut |_| std::ops::ControlFlow::Continue(()),
+        )
+        .unwrap();
         want.insert(format!("a/{name}"), data);
     }
     clean(&volume).unwrap();
@@ -291,7 +361,10 @@ fn folders_that_span_many_pairs() {
     w.close().unwrap();
     let again = mount(target.clone()).unwrap();
     let mut seen = std::collections::BTreeMap::new();
-    for (dir, label) in [(again.lookup(again.root(), "a").unwrap().unwrap(), "a"), (again.lookup(again.root(), "b").unwrap().unwrap(), "b")] {
+    for (dir, label) in [
+        (again.lookup(again.root(), "a").unwrap().unwrap(), "a"),
+        (again.lookup(again.root(), "b").unwrap().unwrap(), "b"),
+    ] {
         let mut stream = again.read_dir(dir).unwrap();
         let mut batch = atlas_fs_core::fs::DirBatch::default();
         loop {
@@ -312,7 +385,10 @@ fn folders_that_span_many_pairs() {
     // Everything removed again: the folders' extra pairs are dropped and the volume is as new.
     let (_, volume) = open(&target.snapshot());
     let w = writer(&volume);
-    for (dir, _) in [(volume.lookup(volume.root(), "a").unwrap().unwrap(), 0), (volume.lookup(volume.root(), "b").unwrap().unwrap(), 0)] {
+    for (dir, _) in [
+        (volume.lookup(volume.root(), "a").unwrap().unwrap(), 0),
+        (volume.lookup(volume.root(), "b").unwrap().unwrap(), 0),
+    ] {
         let mut names = Vec::new();
         let mut stream = volume.read_dir(dir).unwrap();
         let mut batch = atlas_fs_core::fs::DirBatch::default();
@@ -330,7 +406,8 @@ fn folders_that_span_many_pairs() {
     }
     clean(&volume).unwrap();
     for name in ["a", "b"] {
-        w.remove(volume.lookup(volume.root(), name).unwrap().unwrap()).unwrap();
+        w.remove(volume.lookup(volume.root(), name).unwrap().unwrap())
+            .unwrap();
     }
     clean(&volume).unwrap();
     assert!(ops::top_names(&volume).unwrap().is_empty());
@@ -387,17 +464,30 @@ fn writing_onto_reference_images() {
         assert!(seen.is_empty(), "{name}: {seen:?}");
         // The old files are still there.
         for old in &top_before {
-            assert!(volume.lookup(volume.root(), old).unwrap().is_some(), "{name}: {old} is gone");
+            assert!(
+                volume.lookup(volume.root(), old).unwrap().is_some(),
+                "{name}: {old} is gone"
+            );
         }
         writer(&volume).close().unwrap();
         let written = target.snapshot();
         assert_eq!(
-            mount(Arc::new(MemTarget::new(written.clone()))).unwrap().geometry(),
+            mount(Arc::new(MemTarget::new(written.clone())))
+                .unwrap()
+                .geometry(),
             geo,
             "{name}: the superblock changed"
         );
         if let Some(folder) = std::env::var_os("DISK_ATLAS_LFS_CUTS") {
-            ops::dump(std::path::Path::new(&folder), &format!("ref-{name}"), "littlefs", &written, &op.after(), &[]).unwrap();
+            ops::dump(
+                std::path::Path::new(&folder),
+                &format!("ref-{name}"),
+                "littlefs",
+                &written,
+                &op.after(),
+                &[],
+            )
+            .unwrap();
         }
     }
 }
@@ -434,7 +524,12 @@ fn images_the_reference_wrote_onto() {
         assert_eq!(read("ref/note"), b"hello from the reference");
         let long: Vec<u8> = (0..3 * bs + 5).map(|i| (i % 251) as u8).collect();
         assert_eq!(read("ref/long"), long, "{name}");
-        assert!(volume.lookup(ops::find(&volume, "wrote").unwrap(), "inline").unwrap().is_none());
+        assert!(
+            volume
+                .lookup(ops::find(&volume, "wrote").unwrap(), "inline")
+                .unwrap()
+                .is_none()
+        );
         n += 1;
     }
     assert!(n > 0, "no refafter-*.img found");
@@ -444,7 +539,11 @@ fn images_the_reference_wrote_onto() {
 fn the_write_fuzz_entry_runs_on_its_seeds() {
     for (n, seed) in crate::testkit::write_seeds().into_iter().enumerate() {
         if let Some(folder) = std::env::var_os("DISK_ATLAS_LFS_SEEDS") {
-            std::fs::write(std::path::Path::new(&folder).join(format!("write-seed-{n}")), &seed).unwrap();
+            std::fs::write(
+                std::path::Path::new(&folder).join(format!("write-seed-{n}")),
+                &seed,
+            )
+            .unwrap();
         }
         crate::testkit::fuzz_write(&seed);
         // And on every one-byte damage of the first volume block.

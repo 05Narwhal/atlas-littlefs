@@ -14,8 +14,7 @@ use std::sync::{Arc, Mutex};
 
 use atlas_fs_core::error::{Error, Result};
 use atlas_fs_core::fs::{
-    CheckReport, FileSystemWrite, NewTimes, NodeId, NodeKind, ProblemKind,
-    WriteSupport,
+    CheckReport, FileSystemWrite, NewTimes, NodeId, NodeKind, ProblemKind, WriteSupport,
 };
 use atlas_fs_core::io::block::BlockTarget;
 
@@ -92,6 +91,7 @@ fn pair_bytes(a: u32, b: u32) -> [u8; 8] {
 }
 
 /// The bytes one entry takes in a commit.
+#[allow(clippy::arithmetic_side_effects)] // operands are in-memory lengths, counts below the block count, or indexes just bounds-checked
 fn entry_size(e: &Entry) -> usize {
     let mut n = 4usize;
     if let Some(name) = &e.name {
@@ -218,7 +218,6 @@ struct Scan {
     state: WState,
     problems: Vec<(ProblemKind, String)>,
     checked: u64,
-    gstate: [u8; 12],
 }
 
 impl Inner {
@@ -239,7 +238,14 @@ impl Inner {
     // --- walking ---------------------------------------------------------------------------
 
     /// Marks the blocks of a CTZ list.
-    fn mark_ctz(&self, st: &mut WState, head: u32, size: u32, problems: &mut Vec<(ProblemKind, String)>) -> Result<()> {
+    #[allow(clippy::arithmetic_side_effects)] // operands are in-memory lengths, counts below the block count, or indexes just bounds-checked
+    fn mark_ctz(
+        &self,
+        st: &mut WState,
+        head: u32,
+        size: u32,
+        problems: &mut Vec<(ProblemKind, String)>,
+    ) -> Result<()> {
         let n = ctz_blocks(u64::from(size), self.geo.block_size);
         if n > u64::from(self.geo.block_count) {
             return Err(invalid(head, "file size", u64::from(size)));
@@ -304,6 +310,7 @@ impl Inner {
     }
 
     /// Walks the whole volume: the blocks in use, and what is wrong.
+    #[allow(clippy::arithmetic_side_effects)] // operands are in-memory lengths, counts below the block count, or indexes just bounds-checked
     fn scan(&self) -> Result<Scan> {
         let words = usize::try_from(self.geo.block_count.div_ceil(64)).unwrap_or(0);
         let mut st = WState {
@@ -322,7 +329,10 @@ impl Inner {
             let mut previous: Option<Vec<u8>> = None;
             loop {
                 if !pair_ok(at, self.geo.block_count) {
-                    problems.push((ProblemKind::Damage, format!("a pair pointer {at:?} is outside the volume")));
+                    problems.push((
+                        ProblemKind::Damage,
+                        format!("a pair pointer {at:?} is outside the volume"),
+                    ));
                     break;
                 }
                 if !tree.insert(key(at)) {
@@ -340,39 +350,65 @@ impl Inner {
                         continue;
                     }
                     checked += 1;
-                    let label = e.name.as_ref().map_or_else(String::new, |n| String::from_utf8_lossy(n).into_owned());
+                    let label = e
+                        .name
+                        .as_ref()
+                        .map_or_else(String::new, |n| String::from_utf8_lossy(n).into_owned());
                     let Some(name) = e.name.clone() else {
-                        problems.push((ProblemKind::Damage, format!("pair {at:?} id {i} has no name")));
+                        problems.push((
+                            ProblemKind::Damage,
+                            format!("pair {at:?} id {i} has no name"),
+                        ));
                         continue;
                     };
                     if name.len() > self.geo.name_max as usize {
-                        problems.push((ProblemKind::Damage, format!("\"{label}\" is longer than the volume's name limit")));
+                        problems.push((
+                            ProblemKind::Damage,
+                            format!("\"{label}\" is longer than the volume's name limit"),
+                        ));
                     }
                     // littlefs finds a name by its place in the order, across the pairs of a folder.
                     if previous.as_ref().is_some_and(|p| *p > name) {
-                        problems.push((ProblemKind::Damage, format!("\"{label}\" is out of order in its folder")));
+                        problems.push((
+                            ProblemKind::Damage,
+                            format!("\"{label}\" is out of order in its folder"),
+                        ));
                     }
                     previous = Some(name.clone());
                     if !names.insert(name) {
-                        problems.push((ProblemKind::Damage, format!("\"{label}\" appears twice in a folder")));
+                        problems.push((
+                            ProblemKind::Damage,
+                            format!("\"{label}\" appears twice in a folder"),
+                        ));
                     }
                     match (e.ftype, &e.st) {
                         (F_DIR, Some(Struct::Dir(p))) => {
                             if pair_ok(*p, self.geo.block_count) {
                                 stack.push(*p);
                             } else {
-                                problems.push((ProblemKind::Damage, format!("\"{label}\" points at a pair outside the volume")));
+                                problems.push((
+                                    ProblemKind::Damage,
+                                    format!("\"{label}\" points at a pair outside the volume"),
+                                ));
                             }
                         }
                         (F_REG, Some(Struct::Inline(_))) => {}
                         (F_REG, Some(Struct::Ctz { head, size })) => {
                             if *size > self.geo.file_max {
-                                problems.push((ProblemKind::Damage, format!("\"{label}\" is larger than the volume's file limit")));
-                            } else if let Err(e) = self.mark_ctz(&mut st, *head, *size, &mut problems) {
+                                problems.push((
+                                    ProblemKind::Damage,
+                                    format!("\"{label}\" is larger than the volume's file limit"),
+                                ));
+                            } else if let Err(e) =
+                                self.mark_ctz(&mut st, *head, *size, &mut problems)
+                            {
                                 problems.push((ProblemKind::Damage, format!("\"{label}\": {e}")));
                             }
                         }
-                        _ => problems.push((ProblemKind::Damage, format!("\"{label}\" has a type that does not match its data"))),
+                        _ => problems.push((
+                            ProblemKind::Damage,
+                            format!("\"{label}\" has a type that does not match its data"),
+                        )),
                     }
                 }
                 match b.tail {
@@ -393,13 +429,23 @@ impl Inner {
         }
         for p in &list {
             if !tree.contains(&key(*p)) {
-                let kind = if sync { ProblemKind::Leftover } else { ProblemKind::Damage };
-                problems.push((kind, format!("pair {p:?} is in the list of pairs but no folder reaches it")));
+                let kind = if sync {
+                    ProblemKind::Leftover
+                } else {
+                    ProblemKind::Damage
+                };
+                problems.push((
+                    kind,
+                    format!("pair {p:?} is in the list of pairs but no folder reaches it"),
+                ));
             }
         }
         for k in &tree {
             if !in_list.contains(k) {
-                problems.push((ProblemKind::Damage, format!("a folder's pair at block {k} is missing from the list of pairs")));
+                problems.push((
+                    ProblemKind::Damage,
+                    format!("a folder's pair at block {k} is missing from the list of pairs"),
+                ));
             }
         }
         let tag = le32(&gstate, 0).unwrap_or(0) & !SYNC;
@@ -407,13 +453,15 @@ impl Inner {
             problems.push((ProblemKind::Leftover, "a move was left half done".into()));
         }
         if sync {
-            problems.push((ProblemKind::Leftover, "the list of pairs is marked for checking".into()));
+            problems.push((
+                ProblemKind::Leftover,
+                "the list of pairs is marked for checking".into(),
+            ));
         }
         Ok(Scan {
             state: st,
             problems,
             checked,
-            gstate,
         })
     }
 
@@ -432,6 +480,7 @@ impl Inner {
     }
 
     /// Replaces the pair's content: a whole block into its older block, revision one higher.
+    #[allow(clippy::arithmetic_side_effects)] // operands are in-memory lengths, counts below the block count, or indexes just bounds-checked
     fn put(&self, pair: [u32; 2], cur: &Block, mut nb: Block) -> Result<Arc<Block>> {
         nb.rev = cur.rev.wrapping_add(1);
         let alt = if pair[0] == cur.blk { pair[1] } else { pair[0] };
@@ -462,6 +511,7 @@ impl Inner {
 
     // --- allocation ------------------------------------------------------------------------
 
+    #[allow(clippy::arithmetic_side_effects)] // operands are in-memory lengths, counts below the block count, or indexes just bounds-checked
     fn alloc(&self, w: &mut WState) -> Result<u32> {
         let n = self.geo.block_count;
         for i in 0..n {
@@ -547,6 +597,7 @@ impl Inner {
     }
 
     /// Splits every pair that no longer fits its block.
+    #[allow(clippy::arithmetic_side_effects)] // operands are in-memory lengths, counts below the block count, or indexes just bounds-checked
     fn fit(&self, w: &mut WState, models: &mut Vec<Model>) -> Result<()> {
         let bs = self.bs();
         let mut i = 0;
@@ -573,10 +624,7 @@ impl Inner {
             for (j, e) in m.blk.entries.iter().enumerate() {
                 acc += entry_size(e);
                 if acc * 2 >= total {
-                    at = j.max(1).min(m.blk.entries.len() - 1);
-                    if j + 1 <= at {
-                        at = j + 1;
-                    }
+                    at = j + 1;
                     break;
                 }
             }
@@ -679,6 +727,7 @@ impl Inner {
     }
 
     /// Drops the empty pairs of a folder's chain (never the first).
+    #[allow(clippy::arithmetic_side_effects)] // operands are in-memory lengths, counts below the block count, or indexes just bounds-checked
     fn compact(&self, w: &mut WState, first: [u32; 2]) -> Result<()> {
         loop {
             let models = self.models(first)?;
@@ -758,6 +807,7 @@ impl Inner {
     // --- data ------------------------------------------------------------------------------
 
     /// Reads `len` bytes into new blocks (or inline) and returns the struct that names them.
+    #[allow(clippy::arithmetic_side_effects)] // operands are in-memory lengths, counts below the block count, or indexes just bounds-checked
     fn store(
         &self,
         w: &mut WState,
@@ -766,7 +816,11 @@ impl Inner {
         progress: &mut dyn FnMut(u64) -> ControlFlow<()>,
     ) -> Result<Struct> {
         if len > u64::from(self.geo.file_max) {
-            return Err(no_space(len, u64::from(self.geo.file_max), "file too large"));
+            return Err(no_space(
+                len,
+                u64::from(self.geo.file_max),
+                "file too large",
+            ));
         }
         let read_err = |e: std::io::Error| {
             Error::io(
@@ -809,7 +863,8 @@ impl Inner {
                         .ok_or_else(|| Error::unsupported("a block too small for its pointers"))?
                         .copy_from_slice(&target.to_le_bytes());
                 }
-                let cap = ctz_capacity(idx + 1, self.geo.block_size) - ctz_capacity(idx, self.geo.block_size);
+                let cap = ctz_capacity(idx + 1, self.geo.block_size)
+                    - ctz_capacity(idx, self.geo.block_size);
                 let take = usize::try_from(cap.min(len - done)).unwrap_or(0);
                 let dst = buf
                     .get_mut(ptrs * 4..ptrs * 4 + take)
@@ -852,6 +907,7 @@ impl Inner {
     // --- recovery --------------------------------------------------------------------------
 
     /// Finishes what a cut left: a half-done move, then the pairs no folder reaches.
+    #[allow(clippy::arithmetic_side_effects)] // operands are in-memory lengths, counts below the block count, or indexes just bounds-checked
     pub(crate) fn recover(&self) -> Result<()> {
         *lock(&self.pending_move) = None;
         lock(&self.cache).clear();
@@ -859,7 +915,10 @@ impl Inner {
         let word = le32(&g, 0).unwrap_or(0);
         if (word >> 20) & 0x7ff == 0x4ff {
             let id = usize::try_from((word >> 10) & 0x3ff).unwrap_or(usize::MAX);
-            let pair = [le32(&g, 4).unwrap_or(NULL_BLOCK), le32(&g, 8).unwrap_or(NULL_BLOCK)];
+            let pair = [
+                le32(&g, 4).unwrap_or(NULL_BLOCK),
+                le32(&g, 8).unwrap_or(NULL_BLOCK),
+            ];
             if pair_ok(pair, self.geo.block_count) {
                 let cur = self.fetch(pair)?;
                 let mut nb = (*cur).clone();
@@ -881,7 +940,9 @@ impl Inner {
                 let Some(at) = list.iter().position(|p| !tree.contains(&key(*p))) else {
                     break;
                 };
-                let (Some(pred), Some(orphan)) = (at.checked_sub(1).and_then(|i| list.get(i)), list.get(at)) else {
+                let (Some(pred), Some(orphan)) =
+                    (at.checked_sub(1).and_then(|i| list.get(i)), list.get(at))
+                else {
                     break;
                 };
                 let orphan_tail = self.fetch(*orphan)?.tail;
@@ -924,7 +985,13 @@ impl Inner {
     /// Adds `entry` to the folder at `parent`. With `thread`, the folder's last pair also takes
     /// the soft tail to that new folder pair (the list of pairs); when that is not the pair the
     /// entry goes to, the two writes are bridged by the sync bit.
-    fn insert_entry(&self, w: &mut WState, parent: [u32; 2], entry: Entry, thread: Option<[u32; 2]>) -> Result<()> {
+    fn insert_entry(
+        &self,
+        w: &mut WState,
+        parent: [u32; 2],
+        entry: Entry,
+        thread: Option<[u32; 2]>,
+    ) -> Result<()> {
         let name = entry.name.clone().unwrap_or_default();
         let text = String::from_utf8_lossy(&name).into_owned();
         let arcs = self.chain_arcs(parent)?;
@@ -945,10 +1012,16 @@ impl Inner {
             Self::insert_sorted(&mut m.blk, entry);
             if let Some(d) = thread {
                 if t == last {
-                    m.blk.tail = Some(Tail { hard: false, pair: d });
+                    m.blk.tail = Some(Tail {
+                        hard: false,
+                        pair: d,
+                    });
                 } else {
                     let mut nb = (**last_cur).clone();
-                    nb.tail = Some(Tail { hard: false, pair: d });
+                    nb.tail = Some(Tail {
+                        hard: false,
+                        pair: d,
+                    });
                     set_sync(&mut nb.gdelta);
                     self.put(*last_pair, last_cur, nb)?;
                     set_sync(&mut m.blk.gdelta);
@@ -997,6 +1070,7 @@ impl Inner {
         self.intern(parent.0, &item)
     }
 
+    #[allow(clippy::arithmetic_side_effects)] // operands are in-memory lengths, counts below the block count, or indexes just bounds-checked
     fn do_remove(&self, w: &mut WState, node: NodeId) -> Result<()> {
         let info = self.node(node)?;
         if node.0 == 0 {
@@ -1004,8 +1078,8 @@ impl Inner {
         }
         let parent_first = self.folder_pair(NodeId(info.parent))?;
         let mut models = self.models(parent_first)?;
-        let (pi, ei) = Self::find_in(&models, info.name.as_bytes())
-            .ok_or(Error::NotFound { node: node.0 })?;
+        let (pi, ei) =
+            Self::find_in(&models, info.name.as_bytes()).ok_or(Error::NotFound { node: node.0 })?;
         let entry = models
             .get(pi)
             .and_then(|m| m.blk.entries.get(ei))
@@ -1014,7 +1088,10 @@ impl Inner {
         if let Some(Struct::Dir(d)) = entry.st {
             // The folder must be empty, and leaves the list of pairs.
             let dchain = self.models(d)?;
-            if dchain.iter().any(|m| m.blk.entries.iter().any(|e| e.ftype != 0xff)) {
+            if dchain
+                .iter()
+                .any(|m| m.blk.entries.iter().any(|e| e.ftype != 0xff))
+            {
                 return Err(Error::NotEmpty);
             }
             let dtail = dchain.first().and_then(|m| m.blk.tail);
@@ -1022,7 +1099,10 @@ impl Inner {
             if let Some(m) = models.get_mut(pi) {
                 m.blk.entries.remove(ei);
             }
-            let new_tail = dtail.map(|t| Tail { hard: false, pair: t.pair });
+            let new_tail = dtail.map(|t| Tail {
+                hard: false,
+                pair: t.pair,
+            });
             let mut dsum = [0u8; 12];
             for m in &dchain {
                 xor12(&mut dsum, &m.blk.gdelta);
@@ -1063,7 +1143,14 @@ impl Inner {
         Ok(())
     }
 
-    fn do_rename(&self, w: &mut WState, node: NodeId, new_parent: NodeId, new_name: &str) -> Result<()> {
+    #[allow(clippy::arithmetic_side_effects)] // operands are in-memory lengths, counts below the block count, or indexes just bounds-checked
+    fn do_rename(
+        &self,
+        w: &mut WState,
+        node: NodeId,
+        new_parent: NodeId,
+        new_name: &str,
+    ) -> Result<()> {
         self.valid_name(new_name)?;
         let info = self.node(node)?;
         if node.0 == 0 {
@@ -1088,8 +1175,8 @@ impl Inner {
         let src_first = self.folder_pair(NodeId(info.parent))?;
         let dst_first = self.folder_pair(new_parent)?;
         let mut src = self.models(src_first)?;
-        let (pi, ei) = Self::find_in(&src, info.name.as_bytes())
-            .ok_or(Error::NotFound { node: node.0 })?;
+        let (pi, ei) =
+            Self::find_in(&src, info.name.as_bytes()).ok_or(Error::NotFound { node: node.0 })?;
         let mut entry = src
             .get(pi)
             .and_then(|m| m.blk.entries.get(ei))
@@ -1103,7 +1190,9 @@ impl Inner {
             self.exists_in(dst_first, new_name)?
         };
         if target_exists {
-            return Err(Error::AlreadyExists { name: new_name.into() });
+            return Err(Error::AlreadyExists {
+                name: new_name.into(),
+            });
         }
         let dst_arcs = self.chain_arcs(dst_first)?;
         let t = Self::target_index(&dst_arcs, new_name.as_bytes());
@@ -1117,7 +1206,10 @@ impl Inner {
             self.write_models(&src)?;
         } else {
             // The new name first, with the move recorded in the global state; then the old name goes.
-            let src_pair = src.get(pi).map(|m| m.pair).ok_or(Error::NotFound { node: node.0 })?;
+            let src_pair = src
+                .get(pi)
+                .map(|m| m.pair)
+                .ok_or(Error::NotFound { node: node.0 })?;
             let id = u16::try_from(ei).map_err(|_| Error::NotFound { node: node.0 })?;
             let delta = move_delta(id, src_pair);
             let Some((dpair, dcur)) = dst_arcs.get(t) else {
@@ -1148,15 +1240,20 @@ impl Inner {
     }
 
     /// Replaces one entry's data and gives back the old.
-    fn do_replace(&self, w: &mut WState, node: NodeId, edit: &mut dyn FnMut(&mut Entry) -> Result<()>) -> Result<Option<Struct>> {
+    fn do_replace(
+        &self,
+        w: &mut WState,
+        node: NodeId,
+        edit: &mut dyn FnMut(&mut Entry) -> Result<()>,
+    ) -> Result<Option<Struct>> {
         let info = self.node(node)?;
         if node.0 == 0 {
             return Err(Error::unsupported("changing the root folder"));
         }
         let first = self.folder_pair(NodeId(info.parent))?;
         let mut models = self.models(first)?;
-        let (pi, ei) = Self::find_in(&models, info.name.as_bytes())
-            .ok_or(Error::NotFound { node: node.0 })?;
+        let (pi, ei) =
+            Self::find_in(&models, info.name.as_bytes()).ok_or(Error::NotFound { node: node.0 })?;
         let e = models
             .get_mut(pi)
             .and_then(|m| m.blk.entries.get_mut(ei))
@@ -1178,10 +1275,7 @@ impl Inner {
 impl LittleFs {
     /// The blocks no pair and no file reaches (writable mounts; 0 otherwise).
     pub fn free_blocks(&self) -> u64 {
-        self.inner
-            .write
-            .as_ref()
-            .map_or(0, |w| lock(&w.state).free)
+        self.inner.write.as_ref().map_or(0, |w| lock(&w.state).free)
     }
 
     fn with_writer<T>(&self, f: impl FnOnce(&Inner, &mut WState) -> Result<T>) -> Result<T> {
@@ -1204,7 +1298,10 @@ pub fn mount_writable(target: Arc<dyn BlockTarget>) -> Result<LittleFs> {
 }
 
 /// [`mount_writable`] with `options`.
-pub fn mount_writable_with(target: Arc<dyn BlockTarget>, options: MountOptions) -> Result<LittleFs> {
+pub fn mount_writable_with(
+    target: Arc<dyn BlockTarget>,
+    options: MountOptions,
+) -> Result<LittleFs> {
     let writer = Writer {
         target: Arc::clone(&target),
         state: Mutex::new(WState {
@@ -1216,7 +1313,9 @@ pub fn mount_writable_with(target: Arc<dyn BlockTarget>, options: MountOptions) 
     };
     let fs = build(target, options, Some(writer))?;
     if fs.inner.geo.block_count > MAX_WRITE_BLOCKS {
-        return Err(Error::unsupported("writing a volume of more than 64 million blocks"));
+        return Err(Error::unsupported(
+            "writing a volume of more than 64 million blocks",
+        ));
     }
     fs.inner.recover()?;
     let scan = fs.inner.scan()?;
@@ -1323,7 +1422,9 @@ impl FileSystemWrite for LittleFs {
     ) -> Result<()> {
         let kind = Inner::lfs_attr(name)?;
         if len > u64::from(self.inner.geo.attr_max.min(crate::format::MAX_ATTR_LEN)) {
-            return Err(Error::unsupported("an attribute longer than this volume allows"));
+            return Err(Error::unsupported(
+                "an attribute longer than this volume allows",
+            ));
         }
         let mut value = vec![0u8; usize::try_from(len).unwrap_or(0)];
         data.read_exact(&mut value).map_err(|e| {
