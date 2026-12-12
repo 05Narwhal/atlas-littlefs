@@ -33,7 +33,16 @@ fn extra_ops() -> Vec<ops::Op> {
     };
     let mut many_setup = vec![Folder(s("m"))];
     many_setup.extend((0..40).map(|i| Create(format!("m/file {i:03}"), data(20, i))));
+    let mut many = ops::many_files(120);
+    many.name = "many-files-small";
+    many.heavy = false;
     vec![
+        many,
+        op(
+            "create-a-long-skip-list",
+            vec![],
+            vec![Create(s("long"), data(40 * u64::from(BS) + 11, 31))],
+        ),
         op(
             "rmdir-from-the-middle",
             vec![Folder(s("x")), Folder(s("y")), Folder(s("z"))],

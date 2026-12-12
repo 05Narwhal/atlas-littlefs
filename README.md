@@ -1,6 +1,6 @@
 # atlas-littlefs
 
-Read [littlefs](https://github.com/littlefs-project/littlefs) 2.0 and 2.1 images in pure Rust, with no driver, no mounting and no `unsafe`. Part of the [Disk Atlas](https://disk-atlas.julianloy.com/docs) family: the image opens as an `atlas-fs-core` `FileSystem`, so a file explorer can list and read it like any other volume.
+Read and write [littlefs](https://github.com/littlefs-project/littlefs) 2.0 and 2.1 images in pure Rust, with no driver, no mounting and no `unsafe`. Part of the [Disk Atlas](https://disk-atlas.julianloy.com/docs) family: the image opens as an `atlas-fs-core` `FileSystem`, so a file explorer can list and read it like any other volume.
 
 ```rust,no_run
 use std::sync::Arc;
@@ -22,8 +22,9 @@ println!("{} bytes", data.len());
 | Volumes | littlefs 2.0 and 2.1 (v2.1's forward CRCs are skipped), any block size from 104 bytes to 16 MiB, found from the superblock (or given to `mount_with`), the superblock chain that grows as the root pair is compacted |
 | Metadata | commit logs with CRC-32 checks, the newer block of a pair, create and delete tags, folders spanning several pairs (hard tails), user attributes (shown as extended attributes `littlefs.0x<type>`), a move a power cut left half done is honoured (the source counts as gone) |
 | Files | inline files and CTZ skip-lists, read at any offset through the skip pointers |
+| Writing | `mount_writable`: create files and folders, overwrite, rename and move, remove, user attributes. Every change is one whole metadata block written to the pair's older block (so a power cut leaves the old pair or the new one), new data blocks first, folders split over pairs in littlefs's name order, the list of pairs and a half-done move repaired at mount, `check()`. The superblock is never changed; no dates, owners or modes are stored |
 | Checks | every block pointer, tag length, id and count is validated against the superblock; chains are cycle-checked and bounded |
 
-littlefs stores no dates, owners or modes. Names that are not UTF-8 are shown with replacement characters.
+The reference implementation (littlefs-python) mounts, walks and compares every file of the images the writer leaves, also after a write cut off at any point. littlefs stores no dates, owners or modes. Names that are not UTF-8 are shown with replacement characters.
 
 Licence: GPL-3.0-or-later.

@@ -4,4 +4,5 @@
 
 First release: littlefs of Disk Atlas as its own crate.
 
+- Writes littlefs 2.0 and 2.1 volumes (`mount_writable`): files, folders, overwrite, rename and move, remove, user attributes, pair splits, recovery of a half-done move or list of pairs, `check()`; a `write` fuzz target.
 - Reads littlefs 2.0 and 2.1: metadata pairs and their commit logs, folders over several pairs, inline files, CTZ skip-lists, user attributes, half-done moves.
