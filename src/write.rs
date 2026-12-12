@@ -713,6 +713,26 @@ impl Inner {
         blk.entries.insert(pos, entry);
     }
 
+    /// Changes one pair with `f` and writes it, splitting it when the change no longer fits (a
+    /// tail or a global-state delta takes room too).
+    fn edit_pair(
+        &self,
+        w: &mut WState,
+        pair: [u32; 2],
+        cur: &Arc<Block>,
+        f: impl FnOnce(&mut Block),
+    ) -> Result<()> {
+        let mut blk = (**cur).clone();
+        f(&mut blk);
+        let mut models = vec![Model {
+            pair,
+            blk,
+            orig: Some(Arc::clone(cur)),
+        }];
+        self.fit(w, &mut models)?;
+        self.write_models(&models)
+    }
+
     /// The pairs of a folder's chain, as cached.
     fn chain_arcs(&self, first: [u32; 2]) -> Result<Vec<([u32; 2], Arc<Block>)>> {
         let mut out = Vec::new();
@@ -782,12 +802,14 @@ impl Inner {
             let (Some(prev), Some(gone)) = (models.get(j - 1), models.get(j)) else {
                 return Ok(());
             };
-            let mut nb = prev.blk.clone();
-            nb.tail = gone.blk.tail;
-            // The global state is the sum of the pairs' deltas: what the dropped pair held moves on.
-            xor12(&mut nb.gdelta, &gone.blk.gdelta);
             if let Some(o) = &prev.orig {
-                self.put(prev.pair, o, nb)?;
+                let (tail, delta) = (gone.blk.tail, gone.blk.gdelta);
+                // The global state is the sum of the pairs' deltas: what the dropped pair held
+                // moves on.
+                self.edit_pair(w, prev.pair, o, |nb| {
+                    nb.tail = tail;
+                    xor12(&mut nb.gdelta, &delta);
+                })?;
             }
             for b in gone.pair {
                 w.set(b, false);
@@ -1039,13 +1061,13 @@ impl Inner {
                         pair: d,
                     });
                 } else {
-                    let mut nb = (**last_cur).clone();
-                    nb.tail = Some(Tail {
-                        hard: false,
-                        pair: d,
-                    });
-                    set_sync(&mut nb.gdelta);
-                    self.put(*last_pair, last_cur, nb)?;
+                    self.edit_pair(w, *last_pair, last_cur, |nb| {
+                        nb.tail = Some(Tail {
+                            hard: false,
+                            pair: d,
+                        });
+                        set_sync(&mut nb.gdelta);
+                    })?;
                     set_sync(&mut m.blk.gdelta);
                 }
             }
@@ -1142,11 +1164,11 @@ impl Inner {
                 self.fit(w, &mut models)?;
                 self.write_models(&models)?;
                 let cur = self.fetch(pred)?;
-                let mut nb = (*cur).clone();
-                nb.tail = new_tail;
-                xor12(&mut nb.gdelta, &dsum);
-                set_sync(&mut nb.gdelta);
-                self.put(pred, &cur, nb)?;
+                self.edit_pair(w, pred, &cur, |nb| {
+                    nb.tail = new_tail;
+                    xor12(&mut nb.gdelta, &dsum);
+                    set_sync(&mut nb.gdelta);
+                })?;
             }
             for chain_pair in dchain.iter().map(|m| m.pair) {
                 for b in chain_pair {

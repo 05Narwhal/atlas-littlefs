@@ -80,6 +80,13 @@ fn extra_ops() -> Vec<ops::Op> {
                 Create(s("m/big"), data(2000, 78)),
             ],
         ),
+        // The name sorts first, so it goes to the first pair while the list of pairs changes at the
+        // last: two writes bridged by the sync bit.
+        op(
+            "mkdir-in-the-first-pair",
+            many_setup.clone(),
+            vec![Folder(s("m/aaa"))],
+        ),
         op(
             "shrink-a-folder",
             many_setup.clone(),
@@ -641,6 +648,25 @@ fn states_the_reference_finished() {
         let image = std::fs::read(&path).unwrap();
         let (_, volume) = open(&image);
         clean(&volume).unwrap_or_else(|e| panic!("{name}: {e}"));
+        // `finished-cut-<mode>-<op>-<after>.img`: the files must be one of the operation's states
+        // (the reference's own `zz-finish` folder is not ours to judge).
+        let stem = name
+            .trim_start_matches("finished-cut-")
+            .trim_end_matches(".img");
+        let op = all_ops()
+            .into_iter()
+            .find(|o| stem.contains(&format!("-{}-", o.name)))
+            .unwrap_or_else(|| panic!("{name}: no operation of that name"));
+        let mut found = Err(String::new());
+        for tree in states(&op) {
+            let seen = ops::verify(&volume, &tree, true, &["zz-finish".to_string()]);
+            if seen.is_empty() {
+                found = Ok(());
+                break;
+            }
+            found = Err(format!("{:?}", &seen[..seen.len().min(3)]));
+        }
+        found.unwrap_or_else(|e| panic!("{name}: the reference lost or changed a file: {e}"));
         n += 1;
     }
     assert!(n > 0, "no finished-* found");
