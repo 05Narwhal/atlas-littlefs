@@ -1,0 +1,37 @@
+[package]
+name = "atlas-littlefs"
+version = "26.1.0-a"
+edition = "2024"
+rust-version = "1.88"
+license = "GPL-3.0-or-later"
+description = "Read littlefs 2.0 and 2.1 images: metadata pairs with their commit logs, CTZ skip-lists, inline files and user attributes."
+repository = "https://github.com/05Narwhal/atlas-littlefs"
+documentation = "https://disk-atlas.julianloy.com/docs"
+readme = "README.md"
+keywords = ["littlefs", "filesystem", "embedded", "flash", "parser"]
+categories = ["filesystem", "parser-implementations", "embedded"]
+authors = ["Julian A. Loy"]
+
+[features]
+# Synthetic images and seed inputs, for crates that test against this one.
+test-util = []
+
+[dependencies]
+atlas-fs-core = { version = "26.0.3-a", path = "../atlas-fs-core" }
+
+[lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+undocumented_unsafe_blocks = "deny"
+
+[dev-dependencies]
+# SHA-256 of the files read back, compared with the reference implementation's (RustCrypto, MIT OR Apache-2.0).
+sha2 = "0.11"

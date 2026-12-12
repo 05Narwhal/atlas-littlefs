@@ -1,1 +1,29 @@
 # atlas-littlefs
+
+Read [littlefs](https://github.com/littlefs-project/littlefs) 2.0 and 2.1 images in pure Rust, with no driver, no mounting and no `unsafe`. Part of the [Disk Atlas](https://disk-atlas.julianloy.com/docs) family: the image opens as an `atlas-fs-core` `FileSystem`, so a file explorer can list and read it like any other volume.
+
+```rust,no_run
+use std::sync::Arc;
+use atlas_fs_core::fs::{FileSystem, Stream};
+use atlas_fs_core::io::file::FileSource;
+
+let source = Arc::new(FileSource::open("flash.bin".as_ref())?);
+let fs = atlas_littlefs::mount(source)?; // block size and count come from the superblock
+let node = fs.lookup(fs.root(), "config.json")?.expect("a file called config.json");
+let data = fs.open(node, Stream::Data)?;
+println!("{} bytes", data.len());
+# Ok::<(), atlas_fs_core::error::Error>(())
+```
+
+## Features
+
+| Area | Supported |
+|---|---|
+| Volumes | littlefs 2.0 and 2.1 (v2.1's forward CRCs are skipped), any block size from 104 bytes to 16 MiB, found from the superblock (or given to `mount_with`), the superblock chain that grows as the root pair is compacted |
+| Metadata | commit logs with CRC-32 checks, the newer block of a pair, create and delete tags, folders spanning several pairs (hard tails), user attributes (shown as extended attributes `littlefs.0x<type>`), a move a power cut left half done is honoured (the source counts as gone) |
+| Files | inline files and CTZ skip-lists, read at any offset through the skip pointers |
+| Checks | every block pointer, tag length, id and count is validated against the superblock; chains are cycle-checked and bounded |
+
+littlefs stores no dates, owners or modes. Names that are not UTF-8 are shown with replacement characters.
+
+Licence: GPL-3.0-or-later.
