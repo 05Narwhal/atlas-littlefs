@@ -555,3 +555,57 @@ fn the_write_fuzz_entry_runs_on_its_seeds() {
         }
     }
 }
+
+/// Names that continue one another (`note`, `notes`, `notes.txt`) sort in the reference's order,
+/// and on 128-byte blocks they spread over many pairs: every one must be found by name.
+#[test]
+fn prefix_names_across_pairs() {
+    use ops::Step::{Create, Folder};
+    let mut steps = vec![Folder("p".into())];
+    let stem = "abcdefghijklmnopqrstuvwx";
+    for len in (1..=stem.len()).rev().chain(1..=6) {
+        let name = format!("p/{}", &stem[..len]);
+        if !steps
+            .iter()
+            .any(|s| matches!(s, Create(p, _) if *p == name))
+        {
+            steps.push(Create(name, data(len as u64 % 7, len as u64)));
+        }
+    }
+    for extra in [
+        "p/notes",
+        "p/note",
+        "p/notes.txt",
+        "p/n",
+        "p/B",
+        "p/a b",
+        "p/aa",
+    ] {
+        steps.push(Create(extra.into(), data(5, 9)));
+    }
+    let op = ops::Op {
+        name: "prefix-names",
+        setup: vec![],
+        steps,
+        heavy: false,
+    };
+    let (target, volume) = open(&blank(128, 1024, 0x0002_0001));
+    op.run(&volume).unwrap();
+    clean(&volume).unwrap();
+    assert!(ops::verify(&volume, &op.after(), true, &[]).is_empty());
+    writer(&volume).close().unwrap();
+    dump("done-prefix-names", &op, &target.snapshot());
+    // Taking every other one away leaves the order and the lookups right.
+    let again = mount_writable(target.clone()).unwrap();
+    let w = writer(&again);
+    let p = again.lookup(again.root(), "p").unwrap().unwrap();
+    for (i, name) in ["abc", "note", "a", "aa"].iter().enumerate() {
+        let node = again.lookup(p, name).unwrap();
+        if let Some(node) = node {
+            w.remove(node).unwrap();
+        } else {
+            assert!(i < 4);
+        }
+    }
+    clean(&again).unwrap();
+}

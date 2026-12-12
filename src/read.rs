@@ -684,12 +684,14 @@ impl FileSystem for LittleFs {
     }
 
     fn info(&self) -> VolumeInfo {
-        let mut info = VolumeInfo::new("littlefs");
-        info.format = Some(if self.inner.geo.version & 0xffff == 0 {
+        // The format is "littlefs" (the name the app lists writable formats by); the version is
+        // the volume's name, as littlefs has no label.
+        let mut info = VolumeInfo::new(if self.inner.geo.version & 0xffff == 0 {
             "littlefs 2.0"
         } else {
             "littlefs 2.1"
         });
+        info.format = Some("littlefs");
         info.total_bytes = Some(self.inner.geo.total_bytes());
         info
     }

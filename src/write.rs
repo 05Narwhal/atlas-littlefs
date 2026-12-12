@@ -54,6 +54,16 @@ struct Model {
     orig: Option<Arc<Block>>,
 }
 
+/// littlefs's order of names: the common bytes decide, and a name that continues another sorts
+/// before it (`aa`, `abc`, `ab`, `a`: measured with the reference implementation).
+fn name_cmp(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
+    let n = a.len().min(b.len());
+    match a.get(..n).cmp(&b.get(..n)) {
+        std::cmp::Ordering::Equal => b.len().cmp(&a.len()),
+        other => other,
+    }
+}
+
 fn key(pair: [u32; 2]) -> u32 {
     pair[0].min(pair[1])
 }
@@ -118,7 +128,11 @@ pub(crate) fn serialize(bs: usize, rev: u32, blk: &Block) -> Option<Vec<u8>> {
     out.buf.extend_from_slice(&rev.to_le_bytes());
     for (i, e) in blk.entries.iter().enumerate() {
         let id = u16::try_from(i).ok()?;
-        out.push(tag(T_CREATE, id, 0), &[])?;
+        // The superblock entry has no create tag (a tag past the count makes the entry), as in
+        // every volume the reference makes: Disk Atlas's probe looks for that first tag.
+        if e.ftype != 0xff {
+            out.push(tag(T_CREATE, id, 0), &[])?;
+        }
         if let Some(name) = &e.name {
             let ty = if e.ftype == 0xff {
                 T_NAME_SUPERBLOCK
@@ -368,7 +382,10 @@ impl Inner {
                         ));
                     }
                     // littlefs finds a name by its place in the order, across the pairs of a folder.
-                    if previous.as_ref().is_some_and(|p| *p > name) {
+                    if previous
+                        .as_ref()
+                        .is_some_and(|p| name_cmp(p, &name).is_gt())
+                    {
                         problems.push((
                             ProblemKind::Damage,
                             format!("\"{label}\" is out of order in its folder"),
@@ -686,7 +703,12 @@ impl Inner {
         let pos = blk
             .entries
             .iter()
-            .position(|e| e.ftype != 0xff && e.name.as_deref().is_some_and(|n| n > name.as_slice()))
+            .position(|e| {
+                e.ftype != 0xff
+                    && e.name
+                        .as_deref()
+                        .is_some_and(|n| name_cmp(n, &name).is_gt())
+            })
             .unwrap_or(blk.entries.len());
         blk.entries.insert(pos, entry);
     }
@@ -719,7 +741,7 @@ impl Inner {
                 .rev()
                 .find(|e| e.ftype != 0xff)
                 .and_then(|e| e.name.as_deref());
-            if last.is_some_and(|l| name < l) {
+            if last.is_some_and(|l| name_cmp(name, l).is_lt()) {
                 return i;
             }
         }
