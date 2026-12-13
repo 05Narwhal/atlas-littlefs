@@ -671,3 +671,73 @@ fn states_the_reference_finished() {
     }
     assert!(n > 0, "no finished-* found");
 }
+
+/// A cut in the 64 MiB file and in the 10 000-file folder (at most 64 cut points each, on 4096-byte
+/// blocks): every cut mounts, repairs, checks clean and holds the first k steps.
+#[test]
+#[ignore = "large: minutes"]
+fn a_cut_in_the_heavy_operations_leaves_a_prefix() {
+    for op in ops::standard(4096) {
+        if !op.heavy {
+            continue;
+        }
+        let start = {
+            let (target, volume) = open(&blank(4096, 32768, 0x0002_0001));
+            op.prepare(&volume).unwrap();
+            writer(&volume).close().unwrap();
+            target.snapshot()
+        };
+        let found = run_crash_cuts(
+            CutMode::Fail,
+            &mut || start.clone(),
+            &mut |device: Arc<dyn BlockTarget>| {
+                let volume = mount_writable(device)?;
+                op.run(&volume)?;
+                writer(&volume).close()
+            },
+            &mut |_, image| {
+                let target = Arc::new(MemTarget::new(image.to_vec()));
+                mount(target.clone()).map_err(|e| e.to_string())?;
+                let volume = mount_writable(target).map_err(|e| e.to_string())?;
+                clean(&volume)?;
+                let k = match volume
+                    .lookup(volume.root(), "many")
+                    .map_err(|e| e.to_string())?
+                {
+                    Some(dir) if op.name == "many-files" => {
+                        let mut stream = volume.read_dir(dir).map_err(|e| e.to_string())?;
+                        let mut batch = atlas_fs_core::fs::DirBatch::default();
+                        let mut n = 1usize;
+                        loop {
+                            batch.clear();
+                            let p = stream
+                                .next_batch(&mut batch, 4096)
+                                .map_err(|e| e.to_string())?;
+                            n += batch.iter().count();
+                            if p == atlas_fs_core::fs::DirProgress::Done {
+                                break n;
+                            }
+                        }
+                    }
+                    _ => op.steps.len(),
+                };
+                let mut part = op.clone();
+                part.steps.truncate(k);
+                let seen = ops::verify(&volume, &part.after(), true, &[]);
+                if seen.is_empty() {
+                    return Ok(());
+                }
+                let mut none = op.clone();
+                none.steps.clear();
+                let seen = ops::verify(&volume, &none.after(), true, &[]);
+                if seen.is_empty() {
+                    Ok(())
+                } else {
+                    Err(format!("k = {k}: {:?}", &seen[..seen.len().min(3)]))
+                }
+            },
+        )
+        .unwrap_or_else(|e| panic!("{}: {e}", op.name));
+        assert!(found.is_clean(), "{}: {found}", op.name);
+    }
+}
