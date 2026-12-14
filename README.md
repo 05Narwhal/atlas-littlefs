@@ -28,3 +28,13 @@ println!("{} bytes", data.len());
 The reference implementation (littlefs-python) mounts, walks and compares every file of the images the writer leaves, also after a write cut off at any point. littlefs stores no dates, owners or modes. Names that are not UTF-8 are shown with replacement characters.
 
 Licence: GPL-3.0-or-later.
+
+## Install
+
+```toml
+[dependencies]
+atlas-littlefs = "26.1.0-a"
+```
+
+Versions follow `26.MAJOR.MINOR-STAGE`: the year, the major and minor version, and a stage letter (`a` alpha, `b` beta, `s` stable). Cargo treats a stage suffix as a pre-release, so name the version exactly as above.
+
