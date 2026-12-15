@@ -741,3 +741,15 @@ fn a_cut_in_the_heavy_operations_leaves_a_prefix() {
         assert!(found.is_clean(), "{}: {found}", op.name);
     }
 }
+
+#[test]
+fn health_says_what_the_write_mount_does() {
+    use atlas_fs_core::fs::WriteVerdict;
+    let target = Arc::new(MemTarget::new(image()));
+    let read = mount(target.clone()).unwrap();
+    let health = read.health();
+    assert_eq!(health.write, WriteVerdict::Allowed);
+    assert!(health.flags.is_empty());
+    // The verdict is not a promise the mount breaks: the same volume mounts for writing.
+    assert!(mount_writable(target).is_ok());
+}

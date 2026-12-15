@@ -676,6 +676,22 @@ impl LittleFs {
 }
 
 impl FileSystem for LittleFs {
+    fn capabilities(&self) -> Option<&'static atlas_fs_core::capability::Capabilities> {
+        crate::CAPABILITIES.first()
+    }
+
+    /// A littlefs volume is mountable for writing in every state: its own copy-on-write design
+    /// leaves no state that forbids it, and a move or pair list a power cut left half done is
+    /// finished when the write mount opens. Only a volume past the writer's block limit is not
+    /// writable, which is a limit and not a state (no verdict then).
+    fn health(&self) -> atlas_fs_core::fs::VolumeHealth {
+        if self.inner.geo.block_count > crate::write::MAX_WRITE_BLOCKS {
+            atlas_fs_core::fs::VolumeHealth::unknown()
+        } else {
+            atlas_fs_core::fs::VolumeHealth::clean()
+        }
+    }
+
     fn writer(&self) -> Option<&dyn atlas_fs_core::fs::FileSystemWrite> {
         self.inner
             .write

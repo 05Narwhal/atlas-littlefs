@@ -29,7 +29,7 @@ use crate::read::{Inner, LittleFs, MountOptions, build, lock};
 /// The sync bit of the global state: the list of pairs may hold a pair nothing refers to.
 const SYNC: u32 = 1 << 31;
 /// Most blocks a writable volume may have (the used-block bitmap is one bit each).
-const MAX_WRITE_BLOCKS: u32 = 1 << 26;
+pub(crate) const MAX_WRITE_BLOCKS: u32 = 1 << 26;
 /// Most data a tag can carry.
 const MAX_TAG_DATA: usize = 0x3fe;
 
