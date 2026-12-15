@@ -55,3 +55,6 @@ pub use format::{
 };
 pub use read::{LittleFs, MountOptions, attr_name, mount, mount_with};
 pub use write::{mount_writable, mount_writable_with};
+
+mod capabilities;
+pub use capabilities::CAPABILITIES;

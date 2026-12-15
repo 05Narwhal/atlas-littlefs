@@ -39,4 +39,28 @@ atlas-littlefs = "26.1.1-a"
 ```
 
 Versions follow `26.MAJOR.MINOR-STAGE`: the year, the major and minor version, and a stage letter (`a` alpha, `b` beta, `s` stable). Cargo treats a stage suffix as a pre-release, so name the version exactly as above.
+## Capabilities
 
+<!-- capabilities:littlefs -->
+**littlefs 2** (filesystem)
+
+| Feature | Read | Write |
+|---|---|---|
+| Browse | generated images (`release:littlefs`): littlefs-python mounts and compares 472 images | - |
+| Read data | generated images (`release:littlefs`) | - |
+| Extended attributes | implemented: user attributes | generated images (`release:littlefs`) |
+| Journal | n/a: commit logs are the format itself | n/a |
+| ACLs | n/a | n/a |
+| Hard links | n/a | n/a |
+| Create | - | generated images (`release:littlefs`) |
+| Rename and move | - | generated images (`release:littlefs`) |
+| Remove | - | generated images (`release:littlefs`) |
+| Overwrite | - | generated images (`release:littlefs`) |
+| Check | - | generated images (`release:littlefs`) |
+| Crash safety | - | generated images (`release:littlefs`): every pair is written whole to its older block |
+| Verify after write | - | not supported: built in Y5 A2 |
+
+Limits and unsupported features:
+
+- littlefs-python has read the images of test volumes, not those of real devices.
+<!-- /capabilities:littlefs -->
