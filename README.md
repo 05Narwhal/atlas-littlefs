@@ -59,7 +59,7 @@ Versions follow `26.MAJOR.MINOR-STAGE`: the year, the major and minor version, a
 | Overwrite | - | generated images (`release:littlefs`) |
 | Check | - | generated images (`release:littlefs`) |
 | Crash safety | - | generated images (`release:littlefs`): every pair is written whole to its older block |
-| Verify after write | - | implemented (`test:a_copy_that_reads_back_wrong_stops_and_names_the_file`): every file copied in is read back after the commit and compared with the source (Y5 A2, read-back in the app's writer); a difference stops the job and names the file |
+| Verify after write | - | implemented (`test:a_copy_that_reads_back_wrong_stops_and_names_the_file`): every file copied in is read back after the commit and compared with the source (done by Disk Atlas, not by this crate); a difference stops the job and names the file |
 
 Limits and unsupported features:
 

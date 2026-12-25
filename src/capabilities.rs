@@ -26,7 +26,7 @@ const LITTLEFS_WRITE: &[Cell] = &[
     Cell::new(F::CrashSafety, L::GeneratedImages)
         .proof("release:littlefs")
         .note("every pair is written whole to its older block"),
-    Cell::new(F::VerifyAfterWrite, L::Implemented).proof("test:a_copy_that_reads_back_wrong_stops_and_names_the_file").note("every file copied in is read back after the commit and compared with the source (Y5 A2, read-back in the app's writer); a difference stops the job and names the file"),
+    Cell::new(F::VerifyAfterWrite, L::Implemented).proof("test:a_copy_that_reads_back_wrong_stops_and_names_the_file").note("every file copied in is read back after the commit and compared with the source (done by Disk Atlas, not by this crate); a difference stops the job and names the file"),
 ];
 
 /// What this crate reads and writes, per feature, and how each is known.
