@@ -32,7 +32,9 @@ pub struct MountOptions {
     pub block_size: Option<u32>,
 }
 
-/// A mounted littlefs volume (read side).
+/// A mounted littlefs volume. It answers [`FileSystem`] calls, and, when it was mounted with
+/// [`mount_writable`](crate::mount_writable),
+/// [`FileSystemWrite`](atlas_fs_core::fs::FileSystemWrite) calls.
 #[derive(Clone)]
 pub struct LittleFs {
     pub(crate) inner: Arc<Inner>,
@@ -75,12 +77,12 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Mounts the image, finding the block size in the superblock.
+/// Mounts the image read-only, finding the block size in the superblock.
 pub fn mount(source: Arc<dyn BlockSource>) -> Result<LittleFs> {
     mount_with(source, MountOptions::default())
 }
 
-/// Mounts the image with `options`.
+/// Mounts the image read-only with `options`.
 pub fn mount_with(source: Arc<dyn BlockSource>, options: MountOptions) -> Result<LittleFs> {
     build(source, options, None)
 }

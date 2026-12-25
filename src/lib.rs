@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) 2026 Julian A. Loy.
 
-//! Read littlefs 2.0 and 2.1 images.
+//! Read and write littlefs 2.0 and 2.1 images.
 //!
 //! littlefs is the small power-loss-safe file system of microcontrollers: folders are linked lists
 //! of metadata pairs (two blocks, each a log of CRC-protected commits), small files sit inside the
 //! metadata, larger ones in CTZ skip-lists. This crate reads a volume through
-//! `atlas-fs-core`'s `FileSystem`.
+//! `atlas-fs-core`'s [`FileSystem`](atlas_fs_core::fs::FileSystem) and writes one through
+//! [`FileSystemWrite`](atlas_fs_core::fs::FileSystemWrite). The guide below covers each topic.
 //!
 //! Every length, pointer, id and count read from the image is validated before use; the readers
 //! return errors and never panic.
-
+#![doc = include_str!("../docs/guide.md")]
 #![forbid(unsafe_code)]
 #![warn(
     clippy::arithmetic_side_effects,

@@ -123,10 +123,15 @@ pub fn crc32_update(state: u32, data: &[u8]) -> u32 {
 pub struct Geometry {
     /// `major << 16 | minor`: 0x0002_0000 or 0x0002_0001.
     pub version: u32,
+    /// Bytes in one block.
     pub block_size: u32,
+    /// Blocks in the volume.
     pub block_count: u32,
+    /// The longest name the volume allows, in bytes.
     pub name_max: u32,
+    /// The largest file the volume allows, in bytes.
     pub file_max: u32,
+    /// The longest user attribute the volume allows, in bytes.
     pub attr_max: u32,
 }
 
